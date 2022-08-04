@@ -1,13 +1,16 @@
 package ch.cern.sparkmeasure
 
 import collection.mutable.LinkedHashMap
+
 import org.apache.spark.sql.{DataFrame, SparkSession}
 import org.slf4j.LoggerFactory
+
 import scala.collection.mutable.ListBuffer
 import scala.math.{min, max}
 
 /**
- *  Stage Metrics: collects and aggregates metrics at the end of each stage
+ *  Stage Metrics: collects stage-level metrics with Stage granularity
+ *                 and provides aggregation and reporting functions for the end-user
  *
  * Example usage for stage metrics:
  * val stageMetrics = ch.cern.sparkmeasure.StageMetrics(spark)
@@ -17,15 +20,15 @@ import scala.math.{min, max}
  * a case class that encapsulates Spark task metrics.
  * The List Buffer is then transformed into a DataFrame for ease of reporting and analysis.
  *
- * Stage metrics are stored in memory and can be consumed "raw" (to a file, to Kafka, InfluxDB, Prometheus)
- * or used in a form of report that aggregates resource consumption
+ * Stage metrics are stored in memory and use to produce a report that aggregates resource consumption
+ * they can also be consumed "raw" (transformed into a DataFrame and/or saved to a file)
  *
  */
 case class StageMetrics(sparkSession: SparkSession) {
 
   lazy val logger = LoggerFactory.getLogger(this.getClass.getName)
 
-  // This inserts the custom Spark Listener into the live Spark Context
+  // This inserts and starts the custom Spark Listener into the live Spark Context
   val listenerStage = new StageInfoRecorderListener
   registerListener(sparkSession, listenerStage)
 
@@ -44,56 +47,21 @@ case class StageMetrics(sparkSession: SparkSession) {
     endSnapshot
   }
 
+  // helper method to register the listener
   def registerListener(spark: SparkSession, listener: StageInfoRecorderListener): Unit = {
     spark.sparkContext.addSparkListener(listener)
   }
 
+  // helper method to remove the listener
   def removeListenerStage(): Unit = {
     sparkSession.sparkContext.removeSparkListener(listenerStage)
-  }
-
-  // Data structure to
-  def zeroMetrics() : LinkedHashMap[String, Long] = {
-    val zeroedMetrics = LinkedHashMap(
-      "numStages" -> 0L,
-      "numTasks" -> 0L,
-      "elapsedTime" -> 0L,
-      "stageDuration" -> 0L,
-      "executorRunTime" -> 0L,
-      "executorCpuTime" -> 0L,
-      "executorDeserializeTime" -> 0L,
-      "executorDeserializeCpuTime" -> 0L,
-      "resultSerializationTime" -> 0L,
-      "jvmGCTime" -> 0L,
-      "shuffleFetchWaitTime"-> 0L,
-      "shuffleWriteTime"-> 0L,
-      "resultSize" -> 0L,
-      "diskBytesSpilled" -> 0L,
-      "memoryBytesSpilled" -> 0L,
-      "peakExecutionMemory" -> 0L,
-      "recordsRead" -> 0L,
-      "bytesRead" -> 0L,
-      "recordsWritten" -> 0L,
-      "bytesWritten" -> 0L,
-      "shuffleRecordsRead" -> 0L,
-      "shuffleTotalBlocksFetched" -> 0L,
-      "shuffleLocalBlocksFetched" -> 0L,
-      "shuffleRemoteBlocksFetched" -> 0L,
-      "shuffleTotalBytesRead" -> 0L,
-      "shuffleLocalBytesRead" -> 0L,
-      "shuffleRemoteBytesRead" -> 0L,
-      "shuffleRemoteBytesReadToDisk" -> 0L,
-      "shuffleBytesWritten" -> 0L,
-      "shuffleRecordsWritten" -> 0L
-    )
-    zeroedMetrics
   }
 
   // Compute basic aggregation on the Stage metrics for the metrics report
   // also filter on the time boundaries for the report
   def aggregateStageMetrics() : LinkedHashMap[String, Long] = {
 
-    val agg = zeroMetrics
+    val agg = Utils.zeroMetricsStage()
     var submissionTime = Long.MaxValue
     var completionTime = 0L
 
@@ -165,7 +133,7 @@ case class StageMetrics(sparkSession: SparkSession) {
     resultDF
   }
 
-  // legacy metrics aggregate computation with SQL
+  // legacy metrics aggregation computed using SQL
   def aggregateStageMetrics(nameTempView: String = "PerfStageMetrics"): DataFrame = {
     sparkSession.sql(s"select count(*) as numStages, sum(numTasks) as numTasks, " +
       s"max(completionTime) - min(submissionTime) as elapsedTime, sum(stageDuration) as stageDuration , " +
@@ -188,7 +156,9 @@ case class StageMetrics(sparkSession: SparkSession) {
   }
 
   // Custom aggregations and post-processing of metrics data
-  def report_legacy(): String = {
+  // This is legacy and uses Spark DataFrame operations,
+  // use report instead, which will process data in the driver using Scala
+  def reportUsingDataFrame(): String = {
     val nameTempView = "PerfStageMetrics"
     createStageMetricsDF(nameTempView)
     val aggregateDF = aggregateStageMetrics(nameTempView)
